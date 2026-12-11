@@ -17,6 +17,12 @@ def app(tmp_path):
             "JWT_SECRET_KEY": "test-secret-key-for-pytest-only-0123456789",
             "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
             "FRONTEND_DIST": str(tmp_path / "no-such-dist"),
+            # 測試不載入真的模型、不連財政部 API
+            "ML_MODEL_DIR": str(tmp_path / "no-models"),
+            "CATEGORIZER_MODEL": "",
+            "EINVOICE_APP_ID": "",
+            "CARRIER_SYNC_COOLDOWN_SECONDS": 0,
+            "CARRIER_DETAIL_DELAY_SECONDS": 0,
         }
     )
     return app

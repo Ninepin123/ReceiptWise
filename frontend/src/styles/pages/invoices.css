@@ -72,6 +72,18 @@
   letter-spacing: .3px;
 }
 
+/* 發票號碼＋來源圖示（手機條碼載具） */
+.invoice-number-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.invoice-number-cell .source-icon {
+  color: #8d83f2;
+  flex-shrink: 0;
+}
+
 /* 中獎張數下方的總獎金 */
 .prize-sum {
   margin-top: 4px;

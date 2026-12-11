@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Plus, Search, Pencil, Trash2, X, ReceiptText, ArrowRight, Trophy } from 'lucide-vue-next'
+import { Plus, Search, Pencil, Trash2, X, ReceiptText, ArrowRight, Trophy, Smartphone } from 'lucide-vue-next'
 import { useLedgerStore } from '../stores/ledger'
 import { money, formatInvoiceNumber, normalizeInvoiceNumber, isValidInvoiceNumber } from '../utils/format'
 import { drawDate, periodOf, todayInTaipei } from '../utils/period'
@@ -119,7 +119,10 @@ function remove(id) {
       <h1>電子發票管理</h1>
       <p>集中整理發票資訊，讓每筆消費都有跡可循。</p>
     </div>
-    <button class="btn-primary" @click="openNew"><Plus :size="17" /> 新增發票</button>
+    <div class="heading-actions">
+      <RouterLink class="btn-secondary" to="/carrier"><Smartphone :size="17" /> 載具匯入</RouterLink>
+      <button class="btn-primary" @click="openNew"><Plus :size="17" /> 新增發票</button>
+    </div>
   </div>
 
   <div class="invoice-summary-grid">
@@ -173,7 +176,17 @@ function remove(id) {
         </thead>
         <tbody>
           <tr v-for="i in filtered" :key="i.id">
-            <td><span class="invoice-number">{{ formatInvoiceNumber(i.number) }}</span></td>
+            <td>
+              <span class="invoice-number-cell">
+                <span class="invoice-number">{{ formatInvoiceNumber(i.number) }}</span>
+                <Smartphone
+                  v-if="i.source === 'carrier'"
+                  :size="13"
+                  class="source-icon"
+                  title="手機條碼載具"
+                />
+              </span>
+            </td>
             <td>{{ i.date }}</td>
             <td>{{ i.seller || '—' }}</td>
             <td>{{ i.randomCode || '—' }}</td>

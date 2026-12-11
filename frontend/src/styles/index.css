@@ -9,6 +9,7 @@
 @import './components/records.css';
 @import './components/modal-form.css';
 @import './pages/invoices.css';
+@import './pages/carrier.css';
 @import './pages/scanner.css';
 @import './pages/lottery.css';
 @import './pages/settings.css';

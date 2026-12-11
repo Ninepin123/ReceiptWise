@@ -30,12 +30,14 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     register_error_handlers(app)
 
     from app.api.auth import bp as auth_bp
+    from app.api.carrier import bp as carrier_bp
     from app.api.invoices import bp as invoices_bp
     from app.api.lottery import bp as lottery_bp
+    from app.api.ml import bp as ml_bp
     from app.api.notifications import bp as notifications_bp
     from app.api.transactions import bp as transactions_bp
 
-    for blueprint in (auth_bp, transactions_bp, invoices_bp, lottery_bp, notifications_bp):
+    for blueprint in (auth_bp, transactions_bp, invoices_bp, lottery_bp, notifications_bp, carrier_bp, ml_bp):
         app.register_blueprint(blueprint, url_prefix="/api")
 
     @app.get("/api/health")
@@ -64,6 +66,13 @@ def create_app(config_overrides: dict | None = None) -> Flask:
             print("新增期別：" + "、".join(new_periods))
         else:
             print("沒有新增期別")
+
+    @app.cli.command("ml-download")
+    def ml_download():
+        """下載並暖機機器學習模型（微信 QR、RapidOCR、分類句向量）。"""
+        from app.services.model_store import download_all_models
+
+        download_all_models(app)
 
     from app.seed import seed_demo
 

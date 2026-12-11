@@ -15,7 +15,8 @@ import {
   QrCode,
   RotateCcw,
   ScanLine,
-  ScanText
+  ScanText,
+  Smartphone
 } from 'lucide-vue-next'
 import QrScanner from '../components/QrScanner.vue'
 import InvoiceCaptureForm from '../components/InvoiceCaptureForm.vue'
@@ -23,7 +24,7 @@ import { useLedgerStore } from '../stores/ledger'
 import { ApiError, NetworkError } from '../api/client'
 import { mergeItems } from '../utils/einvoice'
 import { classifyScanTexts, scanImageFile } from '../utils/imageScan'
-import { buildOcrForm, recognizeInvoiceText } from '../utils/invoiceOcr'
+import { buildOcrForm, recognizeInvoiceText, resolveServerQr } from '../utils/invoiceOcr'
 import { createScanSession, handleScanTexts, scanTick } from '../utils/scanSession'
 import { drawDate, periodOf, periodRange, todayInTaipei } from '../utils/period'
 import { EXPENSE_CATEGORIES } from '../constants'
@@ -138,6 +139,8 @@ function applyLeftQr(parsed, rightItems = []) {
   vibrate()
   setNotice('success', `已讀取發票 ${formatInvoiceNumber(merged.number)}`)
   scrollFormIntoView()
+  // 表單填好後問後端 AI 分類建議（InvoiceCaptureForm 內部決定要不要套用）
+  nextTick(() => captureForm.value?.requestCategorySuggestion())
 }
 
 // 右側 QR 品目合併進已有左側資料的表單（scanSession 保證同一個只會送一次）
@@ -166,6 +169,7 @@ function applyBarcode(parsed) {
   vibrate()
   setNotice('warn', '一維條碼沒有金額，請補上消費金額')
   scrollFormIntoView()
+  nextTick(() => captureForm.value?.requestCategorySuggestion())
   nextTick(() => captureForm.value?.focusAmount())
 }
 
@@ -258,7 +262,19 @@ async function runOcrFlow(image, { barcode = null, rightQr = null } = {}) {
   setNotice('info', '條碼讀不到，改用文字辨識中…')
   try {
     const ocr = await recognizeInvoiceText(image)
-    const built = buildOcrForm({ ocr, barcode, rightQr, today: todayInTaipei() })
+    // 後端 AI 模型（QR 偵測＋超解析）解出的 QR 字串：等同掃到條碼，走跟相機一樣的 QR 流程
+    const serverQr = resolveServerQr(ocr)
+    if (serverQr.leftTexts) {
+      const actions = handleScanTexts(scanState, serverQr.leftTexts, Date.now(), { hasLeftData: form.value.source === 'qr' })
+      const applied = actions.find((a) => a.action === 'apply-left')
+      runScanActions(actions)
+      if (applied) {
+        setNotice('success', `條碼讀不到，已用 AI 模型找到 QR Code：已讀取發票 ${formatInvoiceNumber(applied.parsed.number)}`)
+      }
+      return
+    }
+    // 前端本來沒有右側 QR 但伺服器有：品目一併帶進表單
+    const built = buildOcrForm({ ocr, barcode, rightQr: rightQr || serverQr.rightQr, today: todayInTaipei() })
     if (!built.ok) {
       setNotice('error', '找不到可讀的發票條碼。電子發票請先把發票攤平（摺痕會讓 QR Code 變形），正對發票拍近一點、對焦清楚；傳統發票沒有條碼，請改用手動補登。', {
         action: 'manual'
@@ -297,6 +313,7 @@ function applyOcrForm({ fields, missing, guessed }) {
   if (guessed.length) parts.push(`${guessed.join('、')}是推測的，請確認`)
   setNotice('warn', parts.join('；'))
   scrollFormIntoView()
+  nextTick(() => captureForm.value?.requestCategorySuggestion())
   nextTick(() => {
     if (missing.includes('號碼')) captureForm.value?.focusNumber()
     else if (missing.includes('金額')) captureForm.value?.focusAmount()
@@ -358,6 +375,7 @@ const SOURCE_META = {
   qr: { icon: QrCode, label: 'QR Code 掃描' },
   barcode: { icon: Barcode, label: '一維條碼' },
   ocr: { icon: ScanText, label: '文字辨識' },
+  carrier: { icon: Smartphone, label: '手機條碼載具' },
   manual: { icon: PencilLine, label: '手動輸入' }
 }
 function sourceMeta(source) {

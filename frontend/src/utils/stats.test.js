@@ -1,4 +1,4 @@
-// stats.js 單元測試：月份鍵、單月摘要、趨勢、峰值與環比。
+// stats.js 單元測試：月份鍵、單月摘要、趨勢、峰值與環比、消費店家排行。
 import { describe, it, expect } from 'vitest'
 import {
   monthKey,
@@ -7,7 +7,9 @@ import {
   monthSummary,
   monthlyTrend,
   findPeak,
-  compareWithPrevious
+  compareWithPrevious,
+  merchantDisplayName,
+  topMerchants
 } from './stats.js'
 
 // 2026-10 的樣本交易
@@ -152,5 +154,74 @@ describe('compareWithPrevious', () => {
       expense: { current: 200, previous: 0, change: null },
       income: { current: 0, previous: 0, change: null }
     })
+  })
+})
+
+describe('merchantDisplayName', () => {
+  it('去掉「股份有限公司」及其後的分公司字樣', () => {
+    expect(merchantDisplayName('統一超商股份有限公司台北市第一一七分公司')).toBe('統一超商')
+    expect(merchantDisplayName('全家便利商店股份有限公司')).toBe('全家便利商店')
+  })
+
+  it('去掉「有限公司」', () => {
+    expect(merchantDisplayName('好食光餐飲有限公司')).toBe('好食光餐飲')
+  })
+
+  it('沒有公司型態字樣就原樣（去空白）', () => {
+    expect(merchantDisplayName('  王記早餐店 ')).toBe('王記早餐店')
+    expect(merchantDisplayName('')).toBe('')
+  })
+})
+
+describe('topMerchants', () => {
+  const invoices = [
+    { id: 'inv-1', seller: '統一超商股份有限公司台北市第一一七分公司', date: '2026-10-01' },
+    { id: 'inv-2', seller: '全家便利商店股份有限公司', date: '2026-10-02' }
+  ]
+
+  it('有發票的支出用精簡後的 seller 當店家名稱，依金額排序並算佔比', () => {
+    const rows = [
+      { type: 'expense', title: '便當', amount: 120, date: '2026-10-19', invoiceId: 'inv-1' },
+      { type: 'expense', title: '咖啡', amount: 80, date: '2026-10-20', invoiceId: 'inv-1' },
+      { type: 'expense', title: '麵包', amount: 50, date: '2026-10-21', invoiceId: 'inv-2' },
+      { type: 'expense', title: '捷運', amount: 60, date: '2026-10-22', invoiceId: null },
+      // 其他月份與收入不列入
+      { type: 'expense', title: '上月的', amount: 500, date: '2026-09-30', invoiceId: 'inv-1' },
+      { type: 'income', title: '兼職', amount: 6500, date: '2026-10-15', invoiceId: null }
+    ]
+    expect(topMerchants(rows, invoices, '2026-10')).toEqual([
+      { name: '統一超商', amount: 200, count: 2, share: 200 / 310 },
+      { name: '捷運', amount: 60, count: 1, share: 60 / 310 },
+      { name: '全家便利商店', amount: 50, count: 1, share: 50 / 310 }
+    ])
+  })
+
+  it('沒有連結發票的支出用交易 title 當名稱，同名加總', () => {
+    const rows = [
+      { type: 'expense', title: '捷運', amount: 40, date: '2026-10-01' },
+      { type: 'expense', title: '捷運', amount: 20, date: '2026-10-02' },
+      { type: 'expense', title: '早餐', amount: 55, date: '2026-10-03' }
+    ]
+    expect(topMerchants(rows, [], '2026-10')).toEqual([
+      { name: '捷運', amount: 60, count: 2, share: 60 / 115 },
+      { name: '早餐', amount: 55, count: 1, share: 55 / 115 }
+    ])
+  })
+
+  it('可指定取前 n 名（預設 5）', () => {
+    const rows = Array.from({ length: 7 }, (_, i) => ({
+      type: 'expense',
+      title: `店家${i}`,
+      amount: 100 - i,
+      date: '2026-10-01'
+    }))
+    expect(topMerchants(rows, [], '2026-10')).toHaveLength(5)
+    expect(topMerchants(rows, [], '2026-10', 3)).toHaveLength(3)
+    expect(topMerchants(rows, [], '2026-10', 3)[0].name).toBe('店家0')
+  })
+
+  it('沒有支出時回空陣列（不會除以 0）', () => {
+    expect(topMerchants([], [], '2026-10')).toEqual([])
+    expect(topMerchants([{ type: 'income', title: '薪水', amount: 30000, date: '2026-10-05' }], [], '2026-10')).toEqual([])
   })
 })

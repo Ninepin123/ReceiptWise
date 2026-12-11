@@ -1,7 +1,7 @@
 // buildOcrForm 純函式測試：OCR 結果與條碼合併、缺欄位與推測欄位的標記。
 // prepareOcrImage / recognizeInvoiceText 需要 DOM 與 API，不在單元測試範圍。
 import { describe, it, expect } from 'vitest'
-import { buildOcrForm } from './invoiceOcr.js'
+import { buildOcrForm, resolveServerQr } from './invoiceOcr.js'
 
 // 一維條碼解析後的形狀（parseEInvoiceCode 的 barcode 結果，period 已轉成期別字串）
 const BARCODE = { kind: 'barcode', number: 'AB12345678', randomCode: '1234', period: '11509' }
@@ -116,5 +116,57 @@ describe('buildOcrForm：ok 判斷', () => {
     expect(built.ok).toBe(false)
     expect(built.fields.number).toBe('')
     expect(built.fields.amount).toBe('')
+  })
+})
+
+// ---- resolveServerQr：後端 AI 模型解出的 QR 字串 ----
+
+/** 組出符合格式的左側 QR 字串（同 einvoice.test.js 的做法）。 */
+function leftQrText(opts = {}) {
+  const {
+    number = 'AB12345678',
+    rocDate = '1151018',
+    randomCode = '1234',
+    sales = '0000006E',
+    total = '00000078',
+    seller = '12345678'
+  } = opts
+  return number + rocDate + randomCode + sales + total + '00000000' + seller + 'A'.repeat(24)
+}
+
+describe('resolveServerQr', () => {
+  it('有左側 QR 時 leftTexts 回傳原本的字串陣列', () => {
+    const left = leftQrText()
+    const qrTexts = [left, '**可樂:1:30']
+    const { leftTexts, rightQr } = resolveServerQr({ qrTexts, method: 'qr' })
+    expect(leftTexts).toEqual(qrTexts)
+    expect(rightQr).toEqual({ kind: 'right-qr', items: [{ name: '可樂', qty: 1, price: 30 }], raw: '**可樂:1:30' })
+  })
+
+  it('只有右側 QR 時 leftTexts 是 null、rightQr 還是帶得出來', () => {
+    const { leftTexts, rightQr } = resolveServerQr({ qrTexts: ['**便當:1:100'] })
+    expect(leftTexts).toBeNull()
+    expect(rightQr.items).toEqual([{ name: '便當', qty: 1, price: 100 }])
+  })
+
+  it('qrTexts 是空陣列（後端模型沒讀到）時兩個都是 null', () => {
+    expect(resolveServerQr({ qrTexts: [], method: 'ocr', number: 'FL70604278' })).toEqual({
+      leftTexts: null,
+      rightQr: null
+    })
+  })
+
+  it('舊後端回應沒有 qrTexts 欄位時兩個都是 null', () => {
+    expect(resolveServerQr({ number: 'FL70604278', totalAmount: 70 })).toEqual({
+      leftTexts: null,
+      rightQr: null
+    })
+    expect(resolveServerQr(null)).toEqual({ leftTexts: null, rightQr: null })
+  })
+
+  it('qrTexts 裡雜有無法辨識的字串不影響判斷', () => {
+    const left = leftQrText()
+    const { leftTexts } = resolveServerQr({ qrTexts: ['亂碼文字', left] })
+    expect(leftTexts).toEqual(['亂碼文字', left])
   })
 })

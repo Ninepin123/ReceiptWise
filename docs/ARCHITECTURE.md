@@ -22,9 +22,12 @@
                         │ 開發時由 Vite proxy 轉到 127.0.0.1:5000
 ┌───────────────────────▼───────────────────────────────┐
 │ Flask 3 REST API                                       │
-│  api/       auth / transactions / invoices / lottery / notifications │
+│  api/       auth / transactions / invoices / lottery /  │
+│             notifications / carrier / ml                │
 │  services/  lottery.py：抓財政部 RSS、對獎規則、產生通知 │
-│  發票 OCR   RapidOCR（rapidocr_onnxruntime，選配；沒裝回 503）│
+│  發票辨識   先用微信 CNN 模型找 QR Code，找不到才跑     │
+│             RapidOCR（PP-OCRv5；選配，沒裝回 503）      │
+│  消費分類   fastembed 句向量＋歷史紀錄＋關鍵字（4.8）   │
 │  models.py  SQLAlchemy                                 │
 │  SQLite（開發）→ 可用 DATABASE_URL 換 PostgreSQL        │
 │  正式環境：Flask 同時提供 frontend/dist 靜態檔          │
@@ -134,7 +137,7 @@ ReceiptWise/
 | seller_id | str(8) | 賣方統編，可空 |
 | random_code | str(4) | `^\d{4}$` 或空字串 |
 | items | JSON text | `[{"name": str, "qty": number, "price": number}]` |
-| source | str | `qr` / `barcode` / `manual` |
+| source | str | `qr` / `barcode` / `ocr` / `manual` / `carrier`（載具同步或 CSV 匯入，見 4.9） |
 | prize_status | str | `pending`（尚未對獎）/ `not_won` / `won` |
 | prize_name | str nullable | 例如 `六獎` |
 | prize_amount | int | 未中獎為 0 |
@@ -163,6 +166,18 @@ ReceiptWise/
 | invoice_id | str(36) nullable | |
 | read | bool | 預設 False |
 | created_at | datetime | |
+
+### Carrier（手機條碼載具綁定，見 4.9）
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| id | int PK | |
+| user_id | FK User, unique | 一個使用者最多綁一組 |
+| card_no | str(8) | 手機條碼，`/` 開頭加 7 碼（數字、大寫字母與 `.` `+` `-`） |
+| verify_code_encrypted | text | 驗證碼，Fernet 加密保存（金鑰由 `CARRIER_SECRET_KEY`／`SECRET_KEY` 推導），絕不輸出 |
+| device_uuid | str(36) | 綁定時產生的 UUID，打財政部 API 的 `uuid` 參數，同一綁定固定 |
+| last_synced_at | datetime nullable | 上次同步時間（冷卻判斷用） |
+| last_sync_summary | text nullable | 上次同步摘要（JSON 字串：計數＋range） |
+| created_at / updated_at | datetime | |
 
 ---
 
@@ -258,7 +273,7 @@ Invoice 物件：
 - 新建，或 number／date 有改變時：重設對獎結果；如果資料庫已有該期獎號，立刻對獎（中獎就建立通知）。
 - `source`：`qr`（左側 QR Code）／`barcode`（一維條碼）／`ocr`（後端文字辨識）／`manual`（手動輸入），由前端帶入、原封存起來，最近登錄清單會顯示對應圖示。
 
-**POST `/api/invoices/ocr`** — 把發票照片交給後端 RapidOCR（`rapidocr_onnxruntime==1.2.3`）辨識印在發票上的文字，QR Code 讀不到時的救濟。需 JWT Bearer，`multipart/form-data` 欄位 `image`（JPEG/PNG/WebP，≤ 8MB）。
+**POST `/api/invoices/ocr`** — 前端 zxing-wasm 讀不到 QR 時的救濟：把發票照片交給後端，先用微信開源的 CNN 模型（`cv2.wechat_qrcode`）再找一次 QR Code，找到左側 QR 就不跑 OCR（QR 內容是精確資料，OCR 會讀錯，欄位解析由前端 `utils/einvoice.js` 負責）；找不到才用 RapidOCR（`rapidocr==3.x`，PaddleOCR PP-OCRv5 mobile 的 ONNX 版）辨識印在發票上的文字。需 JWT Bearer，`multipart/form-data` 欄位 `image`（JPEG/PNG/WebP，≤ 8MB）。
 
 200 回：
 ```json
@@ -273,13 +288,20 @@ Invoice 物件：
     "invoiceType": "electronic",
     "found": true,
     "missing": [],
-    "elapsedMs": 2300
+    "elapsedMs": 2300,
+    "method": "ocr",
+    "qrTexts": [],
+    "engines": { "qr": "wechat-cnn", "ocr": "PP-OCRv5" }
   }
 }
 ```
+- `method`：`"qr"`＝AI 模型讀到左側 QR（此時所有 OCR 欄位是 `null`、`missing: []`，前端改用 `qrTexts` 解析）；`"ocr"`＝文字辨識。
+- `qrTexts`：模型解出的全部 QR 字串（可能空陣列；左右側都可能在裡面）。
+- `engines`：`qr` 是 `"wechat-cnn"`（有 CNN 模型）、`"wechat"`（傳統模式）或 `null`（不可用）；`ocr` 有跑 OCR 時是版本字串（`PP-OCRv5`／`PP-OCRv4`），沒跑是 `null`。
+
 讀不到的欄位是 `null`。錯誤格式統一為 `{ "error": code, "message": "中文說明" }`：`400 validation_error`（沒有圖檔等）、`413`（超過 8MB）、`503 ocr_unavailable`（伺服器沒裝 OCR 套件）、`401`（未登入）。
 
-OCR 會讀錯，所以後端會驗證統編檢查碼、日期是否在期別內，讀不到就留 null，交給前端提示使用者補。
+OCR 會讀錯，所以後端會驗證統編檢查碼、日期是否在期別內，讀不到就留 null，交給前端提示使用者補。QR 解析（號碼、日期、金額、品目）不在後端做，後端只回傳 QR 原始字串。
 
 ### 4.4 Lottery
 
@@ -339,6 +361,74 @@ Notification 物件：`{ "id": 3, "type": "lottery_win", "title": "...", "body":
 | `LOTTERY_REFRESH_HOURS` | `6` | |
 | `CORS_ORIGINS` | `http://localhost:5173` | 開發走 proxy 時用不到 |
 | `FRONTEND_DIST` | `../frontend/dist` | |
+| `ML_MODEL_DIR` | `instance/models` | 機器學習模型檔的根目錄（`wechat_qrcode/`、`fastembed/`），見 4.8 |
+| `OCR_MODEL_VERSION` | `PP-OCRv5` | RapidOCR 用的 PaddleOCR 版本；可設 `PP-OCRv4` |
+| `CATEGORIZER_MODEL` | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | 消費分類的句向量模型（fastembed 支援的名稱）；空字串＝停用，只用歷史紀錄＋關鍵字 |
+| `EINVOICE_APP_ID` | `""` | 財政部電子發票 API 的 AppID；空字串時載具同步停用（回 503），只能 CSV 匯入 |
+| `EINVOICE_API_BASE` | `https://api.einvoice.nat.gov.tw` | 測試區改 `https://wwwtest-api.einvoice.nat.gov.tw` |
+| `EINVOICE_TIMEOUT_SECONDS` | `15` | 呼叫財政部 API 的 timeout |
+| `CARRIER_SECRET_KEY` | `""`（由 `SECRET_KEY` 推導） | 加密保存手機條碼驗證碼的金鑰；換金鑰舊綁定會解不開，需重新綁定 |
+| `CARRIER_SYNC_COOLDOWN_SECONDS` | `60` | 同一使用者兩次同步的最小間隔（保護 AppID 不被限流） |
+| `CARRIER_MAX_DETAILS` | `100` | 每次同步最多查幾張發票的明細（其餘只匯入表頭） |
+| `CARRIER_DETAIL_DELAY_SECONDS` | `0.2` | 兩次明細查詢的間隔秒數 |
+
+### 4.8 機器學習模型
+
+後端內建三個現成模型（`ML_MODEL_DIR` 預設 `backend/instance/models/`，用 CLI 下載）：
+
+| 模型 | 來源・授權 | 位置 | 用途 |
+| --- | --- | --- | --- |
+| WeChat QR Code（CNN 偵測＋超解析，Caffe） | WeChatCV/opencv_3rdparty（Apache-2.0） | `ML_MODEL_DIR/wechat_qrcode/`（4 檔） | 前端 zxing 讀不到 QR 時，後端照片辨識先再用 CNN 找一次 QR（`services/qr_detector.py`） |
+| PaddleOCR PP-OCRv5（det＋rec mobile，ONNX） | PaddleOCR（Apache-2.0），經 RapidOCR 3 發佈 | rapidocr 套件目錄（首次使用自動下載） | 發票照片文字辨識（`services/invoice_ocr.py`）；`OCR_MODEL_VERSION` 可切 PP-OCRv4 |
+| paraphrase-multilingual-MiniLM-L12-v2（ONNX） | sentence-transformers（Apache-2.0），經 fastembed 載入 | `ML_MODEL_DIR/fastembed/` | 消費分類的句向量模型（`services/categorizer.py`） |
+
+- 下載／暖機：`flask --app wsgi ml-download`（微信模型逐一驗 MD5、先寫暫存檔再改名；已存在且正確就跳過；接著初始化 OCR 引擎與分類模型）。RapidOCR 與 fastembed 的模型第一次用到時也會自動下載。
+- 停用時的行為：`cv2` 沒有 `wechat_qrcode` → QR 偵測回空陣列，照片辨識直接走 OCR；微信模型檔不齊 → 退回無 CNN 的傳統模式並記 warning；`import rapidocr` 失敗 → `/api/invoices/ocr` 回 503（但 QR 偵測照常，讀到左側 QR 時不需要 OCR）；`CATEGORIZER_MODEL` 是空字串或模型載入失敗 → 分類器只用歷史紀錄＋關鍵字（失敗只記一次 warning，程序重啟前不再重試）。
+- 引擎都是 lazy singleton（第一次用到才載入，載入與推論都在鎖裡；dev server 是多執行緒）。
+
+**POST `/api/categorize`**（JWT）— 批次分類建議，掃描發票表單自動帶分類、載具大量匯入時用。
+body：`{ "entries": [{ "seller": "全家便利商店", "items": ["鮮奶茶大杯"] }] }`（1–200 筆；seller 可省略、最多 100 字；items 可省略、取前 30 項、每項 100 字；不合法回 400 `validation_error`）。
+200 → `{ "results": [{ "category": "餐飲", "confidence": 0.85, "method": "keyword" }, ...] }`，順序與 entries 一致。
+
+分類邏輯（`services/categorizer.py`，依序，前一層有結果就用；method 名稱品項和店名的 keyword 都是 `"keyword"`）：
+1. **keyword（品項）**：內建台灣常見品項關鍵字表（同層取命中數最多的分類），confidence 0.85。品項是最直接的線索，排在最前面：便利商店、量販店什麼都賣，「全聯／衛生紙」要照品目判成居家，不能被店名（關鍵字或歷史）蓋掉——載具匯入的自動分類交易又會回頭餵 history，店名先判會讓錯誤自我強化。關鍵字不能太短（`net` 會比到 netflix、`包` 會比到包子），比的動作先做 NFKC＋轉小寫。
+2. **history**：該使用者過去的支出（type=expense、category 在支出分類內）。發票 seller 正規化後→最常見分類、交易 title 正規化後→最常見分類，兩張表比對 entry 的 seller。正規化＝NFKC、轉小寫、去空白與標點、去掉公司型態及其後的分店字樣（`統一超商股份有限公司台北市第一一七分公司`→`統一超商`）。confidence = min(0.99, 0.8 + 0.05 × 筆數)。
+3. **keyword（店名）**：同一張關鍵字表的商家字（UNIQLO、中油、誠品等）只比店名，排在 history 之後，confidence 0.85。
+4. **model**：fastembed 句向量。每個分類一段原型描述文字（模型載入後算好向量快取）；entry 文字＝`seller + 前 10 個品項`，與原型做 cosine similarity，另外把使用者最近 300 筆有分類的支出 title（去重）也嵌入做 kNN，最像的一筆相似度 ≥ 0.75 時以那筆的分類為準。confidence = max(0, min(1, (top − second) × 5 + 0.3))；最高相似度 < 0.2 → 交給下一層。句向量有模組層快取（文字→單位向量，上限 5000 筆、清最舊的、換模型清空）：kNN 標題幾乎都是重複文字，`/api/categorize` 又是每張發票都會打的 API，每次重嵌入 300 筆太慢。
+5. **default**：`{ "category": "其他", "confidence": 0.0, "method": "default" }`（seller 和 items 都空的 entry 直接 default）。
+
+**GET `/api/ml/status`**（JWT）→ `{ "qr": {"available": bool, "cnn": bool}, "ocr": {"available": bool, "version": "PP-OCRv5"}, "categorizer": {"available": bool, "model": str, "loaded": bool} }`。只查檔案與套件是否存在，不會真的載入模型。
+
+### 4.9 電子發票載具（手機條碼）
+
+使用者綁定台灣手機條碼（`/XXXXXXX`）後，可把存在雲端的載具發票同步進來；沒有申請 AppID 的伺服器也可以用財政部平台匯出的 CSV 匯入。匯入的發票 `source` 記成 `carrier`，並自動建立一筆支出（自動分類），儀表板就能分析花費。
+
+| 方法 | 路徑 | 說明 |
+| --- | --- | --- |
+| GET | `/api/carrier` | `{ "carrier": Carrier \| null, "apiAvailable": bool }`；`apiAvailable` 表示伺服器有沒有設定 AppID |
+| PUT | `/api/carrier` | body `{ "cardNo", "verifyCode" }`。cardNo 去空白轉大寫後需符合 `^/[0-9A-Z.+\-]{7}$`；verifyCode 1–16 字。有 AppID 時先用當月 1 號到今天查一次表頭驗證：驗證碼錯誤回 400 `invalid_carrier` 且不儲存、AppID 問題回 503、其他錯誤仍然儲存但 `verified: false`；成功 `verified: true`、沒有 API 時 `verified: null`。新建 201、更新 200（保留 device_uuid），回 `{ "carrier", "verified" }` |
+| DELETE | `/api/carrier` | 204（不存在也 204）。刪除綁定與加密驗證碼；已匯入的發票不動 |
+| POST | `/api/carrier/sync` | body 可省略 `{ "startDate", "endDate" }`（YYYY-MM-DD），預設上個月 1 號到今天（Asia/Taipei）。驗證 start ≤ end ≤ 今天、start ≥ 可查最早日。冷卻（`CARRIER_SYNC_COOLDOWN_SECONDS`）內回 429 `carrier_rate_limited`。成功 200 回 import 摘要（summary 內含 `range`） |
+| POST | `/api/carrier/import` | multipart 欄位 `file`（CSV ≤ 2MB），不需要綁定、不需要 AppID。成功 200 回 import 摘要 |
+
+摘要（sync 與 import 共用）：`{ "fetched", "imported", "transactionsCreated", "skippedExisting", "skippedVoid", "skippedInvalid", "enriched", "detailsFailed", "range" }` 加上 `invoices`／`transactions`（新建的）。規則：狀態含「作廢」略過；號碼不合法（捐贈發票被遮蔽成 `***`）略過；同批重複號碼只處理一次；已存在的發票不重複建立，但 seller／sellerId／items 缺空時補上（計 `enriched`）；金額 > 0 才建立支出（分類由 `services/categorizer.py` 建議，不在清單內時用「其他」，備註 `載具匯入：品名、品名…`）。
+
+**財政部 API 重點**（電子發票應用 API 規格 v2.0，113/5/31；實作在 `services/carrier_api.py`）：
+- 端點 `POST {EINVOICE_API_BASE}/PB2CAPIVAN/invServ/InvServ`，`application/x-www-form-urlencoded`。表頭查詢 `action=carrierInvChk`（`version=0.6`，`cardType=3J0002`，`onlyWinningInv=N`，日期 `yyyy/MM/dd`）；明細查詢 `action=carrierInvDetail`（`version=0.5`，`invDate` 用 `yyyy/MM/dd`）。這兩個 action 不需要 `signature`。
+- 回應碼 `code`：`200` 成功；`996` 筆數超過上限要 `page` +1 下一頁；`919`／`953` 手機條碼或驗證碼錯；`998` AppID 停權或未申請；`429`／`950` 查詢太頻繁；`951`／`500`／`999` 其他平台錯誤。
+- `invDate` 是 Java Date 序列化：`year` 是西元年 − 1900、`month` 從 0 起算、`time` 是毫秒 epoch（用 `time` 換算 Asia/Taipei 最可靠）。
+- 查詢範圍限制：本月是奇數月可查近 9 個月（往前推 8 個月）、偶數月可查近 8 個月（往前推 7 個月），從那個月 1 號起（`earliest_query_date()`）。`iter_headers()` 會把區間依日曆月份切段、每段從 page 1 開始、用 invNum 去重。
+- 安全：驗證碼（`cardEncrypt`）只存在記憶體與加密欄位，絕不寫進 log、例外訊息或 API 回應。
+
+**CSV 兩種格式**（`services/carrier_csv.py`，輸出與 API 表頭一致的正規化格式）：
+1. 每月寄送的消費發票彙整檔：`|` 分隔，`M|` 列是發票（載具名稱、載具號碼、發票日期、商店統編、商店店名、發票號碼、總金額、發票狀態）、`D|` 列是明細（發票號碼、小計、品項名稱），每行以 `|` 結尾；有 `表頭=`／`明細=` 行時用它的欄位名稱決定欄位位置。品名內含換行時（停車場發票）下一行會接上來（換行換成空白）。D 列小計可能是負數（折扣）。
+2. 整合服務平台網頁下載的明細：逗號分隔、中文標題列，一列一個品項，依發票號碼分組；總金額欄位有值就用它，沒有就加總小計。
+
+編碼依序試 `utf-8-sig`、`cp950`；日期接受 `YYYYMMDD`、`YYYY/MM/DD`、`YYYY-MM-DD` 與民國年（年 < 1911 時 +1911）；不合法的列略過、不整檔失敗。
+
+**驗證碼加密**：`services/carrier_secret.py` 用 Fernet 對稱加密，金鑰 = `base64.urlsafe_b64encode(sha256((CARRIER_SECRET_KEY or SECRET_KEY)))`。
+
+**AppID 申請**：到電子發票整合服務平台（登入 > 電子發票API申請）提出申請，財政部財政資訊中心審查後核發 AppID／APIKey；把 AppID 設到 `EINVOICE_APP_ID` 即啟用同步功能（本專案只用 AppID，這兩個 action 不需要簽章）。
 
 ---
 
@@ -452,6 +542,7 @@ Notification 物件：`{ "id": 3, "type": "lottery_win", "title": "...", "body":
   - 監聽 `window` 的 `online` 事件自動 `flush()`；同一時間只能有一個 flush 在跑。
 - **lottery**：`draws`、`nextDraw`、`lastCheck`；`fetchDraws()`、`checkNow()`。
 - **notifications**：`items`、`unreadCount`；`fetch()`、`markRead(id)`、`markAllRead()`；有新的未讀中獎通知，而且使用者已允許瀏覽器通知時，用 `new Notification()` 顯示。
+- **carrier**：`carrier`（綁定資訊）、`apiAvailable`、`loading`、`lastResult`（同步／匯入結果）、`error`；`fetch()`、`bind(cardNo, verifyCode)`、`unbind()`、`sync({ startDate, endDate })`、`importFile(file)`。同步／匯入成功後重抓 ledger，收支、發票與儀表板立刻更新。
 
 ### api/client.js
 - `request(method, path, body?)`，base 是 `/api`，自動帶 Bearer token。
@@ -466,12 +557,13 @@ Notification 物件：`{ "id": 3, "type": "lottery_win", "title": "...", "body":
 | 路由 | 頁面 | 重點 |
 | --- | --- | --- |
 | `/login` | 登入／註冊 | 兩個分頁；顯示伺服器回傳的錯誤訊息 |
-| `/` | 儀表板 | 月份切換；當月收入、支出、結餘、發票張數；支出分類圓餅圖（金額＋百分比）；近 6／12 個月收支趨勢，標出開銷高峰月份；和上個月比較；最近交易 |
+| `/` | 儀表板 | 月份切換；當月收入、支出、結餘、發票張數；支出分類圓餅圖（金額＋百分比）；近 6／12 個月收支趨勢，標出開銷高峰月份；和上個月比較；消費店家排行（前 5 名：次數、金額、佔比長條）；還沒有載具發票時的載具匯入提示卡；最近交易 |
 | `/transactions` | 收支 | 新增、編輯、刪除、搜尋、篩選；`?new=1` 直接打開新增視窗 |
-| `/invoices` | 發票 | 清單、編輯、刪除；顯示對獎狀態（待開獎／未中獎／中獎＋獎別金額） |
-| `/scanner` | 掃描／補登 | 相機掃描（QR＋一維條碼）、拍照或上傳圖片解析、手動輸入；確認後同時建立發票和一筆支出 |
+| `/invoices` | 發票 | 清單、編輯、刪除；顯示對獎狀態（待開獎／未中獎／中獎＋獎別金額）；頁首「載具匯入」入口；載具來源的發票顯示手機條碼圖示 |
+| `/scanner` | 掃描／補登 | 相機掃描（QR＋一維條碼）、拍照或上傳圖片解析、手動輸入；確認後同時建立發票和一筆支出；後端 AI 模型解出 QR 時走原本 QR 流程；表單填好後的 AI 自動分類建議 |
+| `/carrier` | 載具匯入 | 手機條碼綁定／解除、雲端發票同步（範圍選擇，預設上個月到今天）、CSV 匯入；結果摘要（新增發票、建立支出、略過、作廢等）與分類小計 |
 | `/lottery` | 對獎 | 最近幾期獎號、下次開獎日、我的發票對獎結果（依期別分組）、「立即對獎」 |
-| `/settings` | 設定 | 帳號資訊、同步狀態與「立即同步」、開啟中獎瀏覽器通知、清除本機快取、登出 |
+| `/settings` | 設定 | 帳號資訊、同步狀態與「立即同步」、電子發票載具綁定狀態、辨識模型狀態（QR 偵測／文字辨識／自動分類）、開啟中獎瀏覽器通知、清除本機快取、登出 |
 
 ### 手機版（寬度 ≤ 600px）
 - 底部導覽 5 格：總覽、收支、**掃描（中間凸起的主要按鈕）**、發票、對獎。設定從頂部頭像進入。
@@ -497,6 +589,7 @@ Notification 物件：`{ "id": 3, "type": "lottery_win", "title": "...", "body":
 cd backend
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt   # macOS/Linux 用 .venv/bin/python
+.venv/Scripts/python -m flask --app wsgi ml-download       # 下載機器學習模型（見 4.8；不下載也能跑，功能自動降級）
 .venv/Scripts/python -m pytest
 .venv/Scripts/python -m flask --app wsgi run --port 5000
 

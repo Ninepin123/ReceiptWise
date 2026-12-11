@@ -103,3 +103,45 @@ export function compareWithPrevious(transactions, month) {
     income: calc(current.income, previous.income)
   }
 }
+
+/**
+ * 商家顯示名稱：去掉「股份有限公司」「有限公司」及其後的分公司字樣。
+ * 例：統一超商股份有限公司台北市第一一七分公司 → 統一超商；沒有公司型態字樣就原樣（去空白）。
+ */
+export function merchantDisplayName(seller) {
+  return String(seller ?? '').trim().replace(/(?:股份)?有限公司.*$/, '')
+}
+
+/**
+ * 單月消費店家排行：只看該月支出，商家名稱優先用連結發票的 seller
+ * （經 merchantDisplayName 精簡），沒有發票就用交易 title；依金額加總由大到小取前 n 名。
+ * share = 該店金額佔當月支出總額的比例（0–1）。
+ */
+export function topMerchants(transactions, invoices, month, n = 5) {
+  const invoiceSeller = new Map()
+  for (const inv of invoices ?? []) {
+    if (inv?.id && !invoiceSeller.has(inv.id)) invoiceSeller.set(inv.id, String(inv.seller ?? '').trim())
+  }
+  const total = Math.max(0, Number(n) || 0)
+  const rows = (transactions ?? []).filter(
+    (t) => t?.type === 'expense' && amountOf(t) !== null && monthKey(t.date) === month
+  )
+  let expense = 0
+  const byMerchant = new Map()
+  for (const t of rows) {
+    const amount = amountOf(t)
+    expense += amount
+    const seller = t.invoiceId != null ? invoiceSeller.get(t.invoiceId) : null
+    const name = seller
+      ? merchantDisplayName(seller) || seller
+      : String(t.title ?? '').trim() || '未命名'
+    const row = byMerchant.get(name) || { name, amount: 0, count: 0 }
+    row.amount += amount
+    row.count += 1
+    byMerchant.set(name, row)
+  }
+  return [...byMerchant.values()]
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, total)
+    .map((row) => ({ ...row, share: expense > 0 ? row.amount / expense : 0 }))
+}
