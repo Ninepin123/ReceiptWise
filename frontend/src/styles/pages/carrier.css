@@ -1,0 +1,169 @@
+/* 載具頁：綁定表單、同步設定、CSV 匯入與結果摘要（沿用既有 panel / form-field / inline-notice） */
+
+.carrier-layout {
+  display: grid;
+  gap: 20px;
+  max-width: 640px;
+}
+
+/* 離線／載入失敗的整頁提示 */
+.carrier-offline {
+  margin: 0 0 18px;
+}
+
+/* 說明文字 */
+.carrier-note {
+  color: #9697aa;
+  font-size: 11px;
+  line-height: 1.8;
+  margin: 0;
+}
+
+/* 已綁定資訊 */
+.carrier-bound {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.carrier-bound-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #faf9ff;
+  border: 1px solid #f0eef9;
+  border-radius: 9px;
+  padding: 11px 14px;
+  font-size: 12px;
+  color: #777990;
+}
+
+.carrier-bound-row b {
+  color: #44455b;
+  letter-spacing: .5px;
+}
+
+.carrier-last-summary {
+  font-size: 10.5px;
+  color: #8b88b8;
+  margin: -4px 0 0;
+}
+
+/* 自訂日期範圍 */
+.carrier-custom-range {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 14px;
+}
+
+/* 同步／解除綁定按鈕列 */
+.carrier-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.carrier-unlink {
+  color: #c0564e;
+  border-color: #f2d9d6;
+}
+
+.carrier-unlink:hover {
+  background: #fdf0ef;
+  color: #b04a43;
+}
+
+/* CSV 上傳區（樣式跟掃描頁的 photo-drop 同一族） */
+.carrier-csv-drop {
+  margin-top: 16px;
+  border: 1px dashed #d9d5f5;
+  background: #faf9ff;
+  border-radius: 12px;
+  min-height: 150px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  color: #7770c6;
+  cursor: pointer;
+  text-align: center;
+  transition: .18s;
+}
+
+.carrier-csv-drop:hover {
+  border-color: #a89ef2;
+  background: #f4f2ff;
+}
+
+.carrier-csv-drop.busy {
+  opacity: .7;
+  pointer-events: none;
+}
+
+.carrier-csv-drop b {
+  font-size: 12px;
+}
+
+.carrier-csv-drop span {
+  font-size: 10px;
+  color: #a3a0cb;
+}
+
+/* 結果摘要 */
+.carrier-result-icon {
+  color: #35ad88;
+  flex-shrink: 0;
+}
+
+.carrier-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.carrier-summary-cell {
+  background: #faf9ff;
+  border: 1px solid #f0eef9;
+  border-radius: 9px;
+  padding: 11px 12px;
+  display: grid;
+  gap: 5px;
+}
+
+.carrier-summary-cell small {
+  font-size: 10px;
+  color: #9b9caf;
+}
+
+.carrier-summary-cell b {
+  font-size: 17px;
+}
+
+.carrier-category-list {
+  margin-bottom: 16px;
+}
+
+.carrier-result-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* ---- 手機版 ---- */
+@media (max-width: 600px) {
+  .carrier-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .carrier-custom-range {
+    grid-template-columns: 1fr;
+  }
+
+  .carrier-actions .btn-primary,
+  .carrier-actions .btn-secondary {
+    flex: 1;
+  }
+}

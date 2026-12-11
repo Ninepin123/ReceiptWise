@@ -3,6 +3,7 @@
 // prepareOcrImage / recognizeInvoiceText 需要 DOM 與 API，只在瀏覽器執行。
 
 import { api } from '../api/client.js'
+import { classifyScanTexts } from './imageScan.js'
 import { periodRange } from './period.js'
 
 // OCR 前先把圖縮到這個尺寸以內：夠辨識、上傳與辨識都太快一點
@@ -40,6 +41,23 @@ export async function recognizeInvoiceText(fileOrBlob) {
   formData.append('image', image, 'receipt.jpg')
   const data = await api.upload('/invoices/ocr', formData)
   return data?.result
+}
+
+/**
+ * 分析後端 OCR 回應裡的 qrTexts（後端 AI 模型解出的全部 QR 字串，純函式）：
+ * - leftTexts：有左側 QR 時回傳原本的字串陣列（複本），直接餵給 handleScanTexts
+ *   走跟相機掃到左側 QR 一樣的流程；沒有左側 QR 時為 null
+ * - rightQr：第一個解出的右側 QR parsed（品目），沒有為 null
+ * 舊後端的回應沒有 qrTexts（或空陣列）時兩個都是 null。
+ */
+export function resolveServerQr(ocrResult) {
+  const qrTexts = ocrResult?.qrTexts
+  if (!Array.isArray(qrTexts) || qrTexts.length === 0) {
+    return { leftTexts: null, rightQr: null }
+  }
+  const found = classifyScanTexts(qrTexts)
+  if (!found.leftQr) return { leftTexts: null, rightQr: found.rightQr }
+  return { leftTexts: qrTexts.slice(), rightQr: found.rightQr }
 }
 
 /** 期別內最合理的一天：今天在期內就用今天，否則用該期最後一天（同 applyBarcode 的猜法）。 */

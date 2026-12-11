@@ -4,6 +4,16 @@ Flask-JWT-Extended>=4.7,<5
 Flask-CORS>=5.0,<7
 requests>=2.32,<3
 tzdata>=2024.1
-# 發票照片文字辨識（PaddleOCR 的 ONNX 版）
-rapidocr_onnxruntime==1.2.3
+# 手機條碼驗證碼加密保存（Fernet）
+cryptography>=44
+# ---- 機器學習模型（選配；沒裝時對應功能自動停用）----
+# 發票照片文字辨識：RapidOCR 3（PaddleOCR PP-OCRv5 的 ONNX 版）
+rapidocr==3.10.1
+# 微信 CNN QR Code 偵測＋超解析（wechat_qrcode 模組只在 contrib 版）。
+# 兩個 OpenCV 套件版本要一致；如果 import cv2 後沒有 cv2.wechat_qrcode，
+# 執行：python -m pip install --force-reinstall --no-deps opencv-contrib-python-headless==4.14.0.94
+opencv-python-headless==4.14.0.94
+opencv-contrib-python-headless==4.14.0.94
+# 消費分類：多語句向量模型（paraphrase-multilingual-MiniLM-L12-v2，ONNX）
+fastembed==0.9.1
 pytest>=8.3,<9

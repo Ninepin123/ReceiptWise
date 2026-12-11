@@ -1,9 +1,11 @@
 <script setup>
-import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useLedgerStore } from '../stores/ledger'
 import { useNotificationsStore } from '../stores/notifications'
+import { useCarrierStore } from '../stores/carrier'
+import { api } from '../api/client'
 import {
   ShieldCheck,
   CloudCog,
@@ -12,12 +14,18 @@ import {
   LogOut,
   BellRing,
   Bell,
-  Info
+  Info,
+  Smartphone,
+  QrCode,
+  ScanText,
+  Sparkles,
+  Cpu
 } from 'lucide-vue-next'
 
 const auth = useAuthStore()
 const ledger = useLedgerStore()
 const notifications = useNotificationsStore()
+const carrierStore = useCarrierStore()
 const router = useRouter()
 const syncing = ref(false)
 const requesting = ref(false)
@@ -82,6 +90,62 @@ function logout() {
   auth.logout()
   router.push('/login')
 }
+
+// ---- 電子發票載具：顯示綁定狀態，設定在載具頁 ----
+const carrierStatusText = computed(() => {
+  if (carrierStore.apiAvailable === false) return '伺服器尚未設定財政部電子發票 API，可先用 CSV 匯入'
+  return carrierStore.carrier
+    ? `已綁定 ${carrierStore.carrier.cardNo}`
+    : '尚未綁定，綁定後可同步雲端發票'
+})
+
+// ---- 辨識模型狀態（GET /api/ml/status）----
+const mlStatus = ref(null)
+const mlFailed = ref(false)
+
+async function fetchMlStatus() {
+  mlFailed.value = false
+  try {
+    const res = await api.get('/ml/status')
+    mlStatus.value = res ?? null
+    if (!res) mlFailed.value = true
+  } catch {
+    mlStatus.value = null
+    mlFailed.value = true
+  }
+}
+
+const mlRows = computed(() => {
+  if (mlFailed.value || !mlStatus.value) return null
+  const { qr, ocr, categorizer } = mlStatus.value
+  return [
+    {
+      label: 'QR 偵測',
+      hint: '拍照辨識時尋找發票上的 QR Code',
+      value: qr?.cnn ? '微信 CNN 模型' : qr?.available ? '傳統模式' : '未啟用',
+      icon: QrCode
+    },
+    {
+      label: '文字辨識',
+      hint: 'QR 讀不到時辨識發票上的文字',
+      value: ocr?.available ? ocr.version || '已啟用' : '未啟用',
+      icon: ScanText
+    },
+    {
+      label: '自動分類',
+      hint: '依店家與品名建議支出分類',
+      value: categorizer?.available
+        ? `${categorizer.model || '句向量模型'}（${categorizer.loaded ? '已載入' : '未載入'}）`
+        : '未啟用',
+      icon: Sparkles
+    }
+  ]
+})
+
+onMounted(() => {
+  carrierStore.fetch()
+  fetchMlStatus()
+})
 </script>
 
 <template>
@@ -147,6 +211,51 @@ function logout() {
       <div v-if="ledger.lastError" class="settings-warning">
         <Info :size="18" />
         <p>最近一次同步錯誤：{{ ledger.lastError.message }}（{{ new Date(ledger.lastError.at).toLocaleString('zh-TW') }}）</p>
+      </div>
+    </section>
+
+    <section class="panel settings-panel">
+      <div class="panel-heading">
+        <div>
+          <h3>電子發票載具</h3>
+          <p>手機條碼綁定與雲端發票同步</p>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-icon mint"><Smartphone /></div>
+        <div class="setting-copy">
+          <b>手機條碼</b>
+          <span>{{ carrierStatusText }}</span>
+        </div>
+        <RouterLink class="btn-secondary" to="/carrier">前往載具頁</RouterLink>
+      </div>
+    </section>
+
+    <section class="panel settings-panel">
+      <div class="panel-heading">
+        <div>
+          <h3>辨識模型狀態</h3>
+          <p>後端 AI 模型的啟用情形</p>
+        </div>
+        <button v-if="mlFailed" class="text-link" type="button" @click="fetchMlStatus">重試 <RefreshCw :size="13" /></button>
+      </div>
+      <template v-if="mlRows">
+        <div v-for="row in mlRows" :key="row.label" class="setting-row">
+          <div class="setting-icon lavender"><component :is="row.icon" /></div>
+          <div class="setting-copy">
+            <b>{{ row.label }}</b>
+            <span>{{ row.hint }}</span>
+          </div>
+          <strong>{{ row.value }}</strong>
+        </div>
+      </template>
+      <div v-else class="setting-row">
+        <div class="setting-icon lavender"><Cpu /></div>
+        <div class="setting-copy">
+          <b>模型狀態</b>
+          <span>QR 偵測、文字辨識與自動分類的啟用情形</span>
+        </div>
+        <strong>{{ mlFailed ? '無法取得' : '載入中…' }}</strong>
       </div>
     </section>
 

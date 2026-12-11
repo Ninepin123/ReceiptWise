@@ -25,7 +25,7 @@ bp = Blueprint("invoices", __name__)
 PERIOD_RE = re.compile(r"^\d{5}$")
 SELLER_ID_RE = re.compile(r"^\d{8}$")
 RANDOM_CODE_RE = re.compile(r"^\d{4}$")
-SOURCES = ("qr", "barcode", "manual", "ocr")
+SOURCES = ("qr", "barcode", "manual", "ocr", "carrier")
 OCR_IMAGE_MIMETYPES = {"image/jpeg", "image/png", "image/webp"}
 OCR_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
@@ -73,7 +73,7 @@ def _validate(data: dict) -> dict:
     if source is None:
         source = "manual"
     if source not in SOURCES:
-        fields["source"] = "來源必須是 qr、barcode、manual 或 ocr"
+        fields["source"] = "來源必須是 qr、barcode、manual、ocr 或 carrier"
 
     items = data.get("items")
     if items is None:
@@ -187,7 +187,8 @@ def upsert_invoice(id: str):
 @bp.post("/invoices/ocr")
 @jwt_required()
 def ocr_invoice():
-    """上傳發票照片做文字辨識（multipart 欄位 image），回傳辨識出的欄位供使用者核對。"""
+    """上傳發票照片辨識（multipart 欄位 image）：先用 CNN 模型找左側 QR Code，
+    找不到才做文字辨識，回傳辨識出的欄位供使用者核對。"""
     file = request.files.get("image")
     if file is None:
         raise ApiError("validation_error", "請上傳圖片", 400, {"image": "請上傳圖片"})

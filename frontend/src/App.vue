@@ -13,6 +13,7 @@ import {
   ScanLine,
   Trophy,
   Settings,
+  Smartphone,
   Wallet,
   LogOut,
   X
@@ -29,6 +30,7 @@ const navItems = [
   { label: '總覽儀表板', short: '總覽', to: '/', icon: LayoutDashboard, mobile: 1 },
   { label: '收支管理', short: '收支', to: '/transactions', icon: ArrowLeftRight, mobile: 2 },
   { label: '電子發票', short: '發票', to: '/invoices', icon: ReceiptText, mobile: 4 },
+  { label: '載具匯入', short: '載具', to: '/carrier', icon: Smartphone },
   { label: 'QR 掃描輔助', short: '掃描', to: '/scanner', icon: ScanLine, mobile: 3 },
   { label: '發票獎號核對', short: '對獎', to: '/lottery', icon: Trophy, mobile: 5 },
   { label: '系統設定', short: '設定', to: '/settings', icon: Settings }

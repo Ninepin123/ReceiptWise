@@ -1,10 +1,13 @@
-"""發票照片文字辨識：RapidOCR（PaddleOCR 的 ONNX 版）多輪縮放辨識，再解析成發票欄位。"""
+"""發票照片辨識：先用微信 CNN 模型找 QR Code，找不到才跑 RapidOCR 文字辨識。"""
 import re
 import threading
 import time
 import unicodedata
 from datetime import date
 
+from flask import current_app, has_app_context
+
+from app.services.qr_detector import detect_qr_texts, engine_name, is_left_einvoice_qr
 from app.utils import period_parts
 
 # 每一輪把圖等比例縮到「最長邊 = 這個值」再辨識；實測不同縮放讀得到的欄位不一樣
@@ -27,28 +30,64 @@ UBN_WEIGHTS = (1, 2, 1, 2, 1, 2, 4, 1)
 
 
 class OcrUnavailable(Exception):
-    """伺服器沒有安裝文字辨識套件（rapidocr_onnxruntime）。"""
+    """伺服器沒有安裝文字辨識套件（rapidocr）。"""
 
 
 _engine = None  # lazy singleton，第一次用到才載入模型（約 1.5 秒）
+_engine_version = None  # 建立引擎時用的 PP-OCR 版本；設定變了就重建
 _engine_lock = threading.Lock()
 
 
-def _run_ocr(img) -> list:
-    """建立引擎（第一次）並跑一輪 OCR，回傳 [box, text, score] 的列表。
+def _ocr_version() -> str:
+    """目前要用的 PaddleOCR 版本字串（PP-OCRv5 或 PP-OCRv4），從 config 讀。"""
+    version = "PP-OCRv5"
+    if has_app_context():
+        version = current_app.config.get("OCR_MODEL_VERSION") or "PP-OCRv5"
+    return "PP-OCRv4" if version == "PP-OCRv4" else "PP-OCRv5"
+
+
+def _run_ocr(img) -> list[str]:
+    """建立引擎（第一次）並跑一輪 OCR，回傳辨識出的文字行列表。
 
     引擎的載入和推論都放在鎖裡（不是執行緒安全，dev server 又是多執行緒）。
     """
-    global _engine
+    global _engine, _engine_version
+    version = _ocr_version()
     with _engine_lock:
-        if _engine is None:
+        if _engine is None or _engine_version != version:
             try:
-                from rapidocr_onnxruntime import RapidOCR
+                from rapidocr import ModelType, OCRVersion, RapidOCR
             except ImportError as exc:
                 raise OcrUnavailable("伺服器沒有安裝文字辨識套件") from exc
-            _engine = RapidOCR()
-        result, _ = _engine(img)
-    return result or []
+            ocr_version = OCRVersion.PPOCRV4 if version == "PP-OCRv4" else OCRVersion.PPOCRV5
+            # PP-OCRv5 的 server 模型很大，明確指定 mobile；順便把套件預設的 INFO log 調成 warning
+            _engine = RapidOCR(
+                params={
+                    "Det.ocr_version": ocr_version,
+                    "Rec.ocr_version": ocr_version,
+                    "Det.model_type": ModelType.MOBILE,
+                    "Rec.model_type": ModelType.MOBILE,
+                    "Global.log_level": "warning",
+                }
+            )
+            _engine_version = version
+        out = _engine(img)
+    return list(out.txts or [])
+
+
+def ocr_status() -> dict:
+    """狀態 API 用：不載入模型。"""
+    import importlib.util
+
+    return {"available": importlib.util.find_spec("rapidocr") is not None, "version": _ocr_version()}
+
+
+def warm_up() -> str:
+    """ml-download 用：現在就把 OCR 引擎建起來（觸發模型下載），回傳版本字串。"""
+    import numpy as np
+
+    _run_ocr(np.zeros((32, 32, 3), dtype=np.uint8))
+    return _ocr_version()
 
 
 def decode_image(data: bytes):
@@ -188,21 +227,38 @@ def merge_results(results: list[dict]) -> dict:
 
 
 def recognize_invoice(data: bytes) -> dict:
-    """圖片 bytes → 發票欄位：decode → 每輪縮放辨識加解析 → 合併。"""
+    """圖片 bytes → 發票欄位。
+
+    流程：decode → 微信 CNN 模型找 QR Code → 讀到左側 QR 就不跑 OCR
+    （QR 內容是精確資料，欄位解析交給前端 einvoice.js）→ 否則每輪縮放
+    辨識加解析後合併。
+    """
     started = time.perf_counter()
     img = decode_image(data)
 
-    results = []
-    for max_side in OCR_PASSES:
-        scaled = _scale_to_longest_side(img, max_side)
-        lines = [row[1] for row in _run_ocr(scaled)]
-        fields = parse_invoice_text(lines)
-        results.append(fields)
-        if all(fields[key] is not None for key in CORE_FIELDS):
-            break  # 核心欄位都拿到了，不用再跑下一輪
+    qr_texts = detect_qr_texts(img)
+    merged = dict.fromkeys(FIELD_KEYS)
+    ocr_version = None
 
-    merged = merge_results(results)
-    merged["found"] = merged["number"] is not None or merged["totalAmount"] is not None
-    merged["missing"] = [key for key in CORE_FIELDS if merged[key] is None]
+    if any(is_left_einvoice_qr(text) for text in qr_texts):
+        merged["found"] = True
+        merged["missing"] = []
+    else:
+        results = []
+        for max_side in OCR_PASSES:
+            scaled = _scale_to_longest_side(img, max_side)
+            lines = _run_ocr(scaled)
+            fields = parse_invoice_text(lines)
+            results.append(fields)
+            if all(fields[key] is not None for key in CORE_FIELDS):
+                break  # 核心欄位都拿到了，不用再跑下一輪
+        merged = merge_results(results)
+        merged["found"] = merged["number"] is not None or merged["totalAmount"] is not None
+        merged["missing"] = [key for key in CORE_FIELDS if merged[key] is None]
+        ocr_version = _ocr_version()
+
     merged["elapsedMs"] = round((time.perf_counter() - started) * 1000)
+    merged["method"] = "qr" if ocr_version is None else "ocr"
+    merged["qrTexts"] = qr_texts
+    merged["engines"] = {"qr": engine_name(), "ocr": ocr_version}
     return merged

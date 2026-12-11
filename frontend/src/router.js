@@ -8,6 +8,7 @@ const routes = [
   { path: '/transactions', name: 'transactions', component: () => import('./views/Transactions.vue') },
   { path: '/invoices', name: 'invoices', component: () => import('./views/Invoices.vue') },
   { path: '/scanner', name: 'scanner', component: () => import('./views/Scanner.vue') },
+  { path: '/carrier', name: 'carrier', component: () => import('./views/Carrier.vue') },
   { path: '/lottery', name: 'lottery', component: () => import('./views/Lottery.vue') },
   { path: '/settings', name: 'settings', component: () => import('./views/Settings.vue') }
 ]

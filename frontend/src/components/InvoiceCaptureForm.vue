@@ -9,10 +9,12 @@ import {
   ChevronDown,
   FileText,
   ListChecks,
-  ReceiptText
+  ReceiptText,
+  Sparkles
 } from 'lucide-vue-next'
 import { useLedgerStore } from '../stores/ledger'
 import { EXPENSE_CATEGORIES } from '../constants'
+import { buildCategorizeEntry, suggestCategory } from '../utils/categorize'
 import { formatInvoiceNumber, isValidInvoiceNumber, money, normalizeInvoiceNumber } from '../utils/format'
 import { uuid } from '../utils/uuid'
 
@@ -65,11 +67,56 @@ watch(
   { immediate: true }
 )
 
-// 表單被父層清空（存檔成功）時，讓項目名稱恢復自動預設
+// ---- AI 自動分類建議 ----
+// 表單被掃描結果填好（父層呼叫 requestCategorySuggestion）或使用者離開店家欄位時，
+// 用店家＋品名問後端建議分類；method 是 default（沒依據）就不採用。
+// 使用者手動改過分類後不再自動覆蓋、提示消失，換下一張發票（表單清空）時重設。
+const suggestion = ref(null) // 已套用的建議 { category, method }
+const categoryTouched = ref(false)
+let suggestSeq = 0 // 避免競態：較舊的請求晚回來不能蓋掉較新的結果
+const SUGGEST_METHOD_LABELS = { history: '依你的紀錄', keyword: '依關鍵字', model: 'AI 模型判斷' }
+let categoryBeforeSuggestion = null // 套用建議前的分類；建議失效時還原
+
+// 店家改了但新的查詢沒有建議（default、失敗或欄位清空）→ 撤回上一個建議，免得留下過時的提示
+function withdrawSuggestion() {
+  if (!suggestion.value || categoryTouched.value) return
+  setField('category', categoryBeforeSuggestion)
+  suggestion.value = null
+}
+
+async function requestCategorySuggestion() {
+  const entry = buildCategorizeEntry(props.modelValue)
+  const seq = ++suggestSeq
+  if (!entry) return withdrawSuggestion()
+  const result = await suggestCategory(entry)
+  if (seq !== suggestSeq) return // 已有較新的請求，這個結果作廢
+  if (categoryTouched.value) return // 使用者手動改過，不自動覆蓋
+  if (!result || result.method === 'default') return withdrawSuggestion()
+  if (!suggestion.value) categoryBeforeSuggestion = props.modelValue.category
+  suggestion.value = { category: result.category, method: result.method }
+  setField('category', result.category)
+}
+
+// 使用者手動改分類：記住、清掉建議提示，之後不再自動覆蓋
+function onCategoryChange(e) {
+  categoryTouched.value = true
+  suggestion.value = null
+  setField('category', e.target.value)
+}
+
+function onSellerBlur() {
+  requestCategorySuggestion()
+}
+
+// 表單被父層清空（存檔成功）時，讓項目名稱恢復自動預設、AI 建議重設
 watch(
   () => props.modelValue,
   (m) => {
-    if (!m.number && !m.seller && !m.title) titleTouched.value = false
+    if (!m.number && !m.seller && !m.title) {
+      titleTouched.value = false
+      categoryTouched.value = false
+      suggestion.value = null
+    }
   }
 )
 
@@ -184,7 +231,7 @@ function focusNumber() {
   numberInput.value?.focus()
 }
 
-defineExpose({ focusAmount, focusNumber })
+defineExpose({ focusAmount, focusNumber, requestCategorySuggestion })
 </script>
 
 <template>
@@ -244,7 +291,13 @@ defineExpose({ focusAmount, focusNumber })
       <div class="form-grid-2">
         <div class="form-field">
           <label for="cap-seller">店家名稱</label>
-          <input id="cap-seller" :value="modelValue.seller" placeholder="選填" @input="setField('seller', $event.target.value)" />
+          <input
+            id="cap-seller"
+            :value="modelValue.seller"
+            placeholder="選填"
+            @input="setField('seller', $event.target.value)"
+            @blur="onSellerBlur"
+          />
         </div>
         <div class="form-field">
           <label for="cap-random">隨機碼</label>
@@ -335,9 +388,12 @@ defineExpose({ focusAmount, focusNumber })
         </div>
         <div class="form-field">
           <label for="cap-category">分類</label>
-          <select id="cap-category" :value="modelValue.category" @change="setField('category', $event.target.value)">
+          <select id="cap-category" :value="modelValue.category" @change="onCategoryChange">
             <option v-for="c in EXPENSE_CATEGORIES" :key="c" :value="c">{{ c }}</option>
           </select>
+          <p v-if="suggestion" class="ai-suggest-note">
+            <Sparkles :size="12" /> AI 建議分類（{{ SUGGEST_METHOD_LABELS[suggestion.method] || 'AI 模型判斷' }}）
+          </p>
         </div>
         <div class="form-field">
           <label for="cap-note">備註</label>
@@ -349,13 +405,12 @@ defineExpose({ focusAmount, focusNumber })
     <div v-else class="expense-box">
       <div class="form-field">
         <label for="cap-category-receipt">分類</label>
-        <select
-          id="cap-category-receipt"
-          :value="modelValue.category"
-          @change="setField('category', $event.target.value)"
-        >
+        <select id="cap-category-receipt" :value="modelValue.category" @change="onCategoryChange">
           <option v-for="c in EXPENSE_CATEGORIES" :key="c" :value="c">{{ c }}</option>
         </select>
+        <p v-if="suggestion" class="ai-suggest-note">
+          <Sparkles :size="12" /> AI 建議分類（{{ SUGGEST_METHOD_LABELS[suggestion.method] || 'AI 模型判斷' }}）
+        </p>
       </div>
       <div class="form-field">
         <label for="cap-note-receipt">備註</label>

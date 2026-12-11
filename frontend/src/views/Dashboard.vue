@@ -1,13 +1,22 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Plus, ArrowRight } from 'lucide-vue-next'
+import { Plus, ArrowRight, Smartphone } from 'lucide-vue-next'
 import { Bar, Doughnut } from 'vue-chartjs'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend, CategoryScale, LinearScale, BarElement } from 'chart.js'
 import StatCard from '../components/StatCard.vue'
 import { useLedgerStore } from '../stores/ledger'
 import { money, percent } from '../utils/format'
-import { monthKey, monthLabel, monthSummary, monthlyTrend, findPeak, compareWithPrevious, addMonths } from '../utils/stats'
+import {
+  monthKey,
+  monthLabel,
+  monthSummary,
+  monthlyTrend,
+  findPeak,
+  compareWithPrevious,
+  addMonths,
+  topMerchants
+} from '../utils/stats'
 import { todayInTaipei } from '../utils/period'
 import { categoryColor } from '../constants'
 
@@ -128,6 +137,15 @@ const barOptions = {
 
 // 最近 5 筆（ledger 已依日期新到舊排序）
 const recent = computed(() => transactions.value.slice(0, 5))
+
+// 消費店家排行（目前選擇的月份，前 5 名）
+const merchants = computed(() => topMerchants(transactions.value, invoices.value, month.value))
+const merchantsSub = computed(() =>
+  month.value === currentMonth ? '本月消費金額前 5 名的店家' : `${monthLabel(month.value)}消費金額前 5 名的店家`
+)
+
+// 還沒有載具匯入的發票時，提示可以匯入手機條碼的雲端發票
+const hasCarrierInvoices = computed(() => invoices.value.some((i) => i.source === 'carrier'))
 </script>
 
 <template>
@@ -197,6 +215,40 @@ const recent = computed(() => transactions.value.slice(0, 5))
       <div v-else class="chart-empty">這個月份還沒有支出，新增後就會顯示分類分布。</div>
     </section>
   </div>
+
+  <!-- 載具匯入提示：還沒有手機條碼載具的發票時顯示（不搶眼） -->
+  <div v-if="!hasCarrierInvoices" class="carrier-hint">
+    <Smartphone :size="18" />
+    <p>匯入手機條碼載具的雲端發票，自動分類分析每月花費</p>
+    <RouterLink class="btn-secondary" to="/carrier"><ArrowRight :size="14" /> 前往載具匯入</RouterLink>
+  </div>
+
+  <!-- 消費店家排行 -->
+  <section class="panel merchants-panel">
+    <div class="panel-heading">
+      <div>
+        <h3>消費店家排行</h3>
+        <p>{{ merchantsSub }}</p>
+      </div>
+      <RouterLink class="text-link" to="/invoices">看發票 <ArrowRight :size="14" /></RouterLink>
+    </div>
+    <div v-if="merchants.length" class="merchant-list">
+      <div v-for="(m, idx) in merchants" :key="m.name" class="merchant-row">
+        <span class="merchant-rank">{{ idx + 1 }}</span>
+        <div class="merchant-main">
+          <div class="merchant-line">
+            <span class="merchant-name" :title="m.name">{{ m.name }}</span>
+            <span class="merchant-count">{{ m.count }} 次</span>
+            <b class="merchant-amount">{{ money(m.amount) }}</b>
+          </div>
+          <div class="merchant-track">
+            <span class="merchant-bar" :style="{ width: percent(m.share) }"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div v-else class="chart-empty">這個月份還沒有支出，有支出後就會顯示最常消費的店家。</div>
+  </section>
   <section class="panel recent-panel">
     <div class="panel-heading">
       <div>

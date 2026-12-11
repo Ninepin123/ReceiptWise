@@ -121,6 +121,40 @@ def test_time_not_random_code():
     assert fields["randomCode"] is None
 
 
+def test_ppocrv5_datetime_glued_and_fullwidth_colon():
+    """PP-OCRv5 常把日期時間讀成沒有空格、冒號讀成全形的情況。"""
+    fields = parse_invoice_text(["2026-10-1012:30:05"])
+    assert fields["date"] == "2026-10-10"
+    assert fields["randomCode"] is None
+
+    fields = parse_invoice_text(["2026-10-10 12：30：05"])
+    assert fields["date"] == "2026-10-10"
+    assert fields["randomCode"] is None
+
+
+# ---------- 左側 QR 判斷 ----------
+
+LEFT_QR = (
+    "FL70604278"  # 字軌號碼
+    "1151010"  # 民國日期
+    "7596"  # 隨機碼
+    "0000002F" "00000046"  # 銷售額、總計額（十六進位）
+    "00000000" "00087966"  # 買方、賣方統編
+    "9F14C8A1B2D3E4F5A6B7C8D9"  # 加密驗證資訊
+)
+
+
+def test_is_left_einvoice_qr():
+    from app.services.qr_detector import is_left_einvoice_qr
+
+    assert is_left_einvoice_qr(LEFT_QR)
+    assert is_left_einvoice_qr(LEFT_QR + ":0:1:1:1:鮮奶茶:1:45")
+    assert not is_left_einvoice_qr("**MM05:1:45")  # 右側 QR
+    assert not is_left_einvoice_qr("FL7060427")  # 字軌太短
+    assert not is_left_einvoice_qr("11510FL123456781234")  # 一維條碼
+    assert not is_left_einvoice_qr("")
+
+
 def test_date_outside_period_dropped():
     fields = parse_invoice_text(["115年09-10月", "2026-08-05 10:00:00"])
     assert fields["period"] == "11509"
@@ -155,6 +189,7 @@ def test_api_ocr_success(client, auth_headers, monkeypatch):
         "number": "FL70604278", "date": "2026-10-10", "randomCode": "7596",
         "totalAmount": 70, "sellerId": "00087966", "period": "11509",
         "invoiceType": "electronic", "found": True, "missing": [], "elapsedMs": 1234,
+        "method": "ocr", "qrTexts": [], "engines": {"qr": "wechat", "ocr": "PP-OCRv5"},
     }
     monkeypatch.setattr(invoices_api, "recognize_invoice", lambda data: canned)
     resp = post_ocr(client, auth_headers)
@@ -210,7 +245,7 @@ def test_api_ocr_garbage_image(client, auth_headers):
 
 def test_recognize_invoice_on_synthetic_image():
     """有裝 rapidocr 才跑：畫一張白底黑字圖，確認整條流程真的讀得到欄位。"""
-    pytest.importorskip("rapidocr_onnxruntime")
+    pytest.importorskip("rapidocr")
     import cv2
     import numpy as np
 
@@ -226,4 +261,91 @@ def test_recognize_invoice_on_synthetic_image():
     assert result["number"] == "FL70604278"
     assert result["date"] == "2026-10-10"
     assert result["found"] is True
+    assert result["method"] == "ocr"
+    assert result["qrTexts"] == []
+    assert result["engines"]["ocr"] == "PP-OCRv5"
     assert isinstance(result["elapsedMs"], int)
+
+
+def _tiny_jpeg() -> bytes:
+    import cv2
+    import numpy as np
+
+    ok, buf = cv2.imencode(".jpg", np.full((40, 120, 3), 255, dtype=np.uint8))
+    assert ok
+    return buf.tobytes()
+
+
+def test_recognize_invoice_prefers_left_qr(monkeypatch):
+    """讀到左側 QR 就不跑 OCR，欄位全 None 交給前端 einvoice.js 解析。"""
+    from app.services import invoice_ocr
+
+    calls = []
+
+    def boom(img):
+        calls.append(img)
+        raise AssertionError("讀到左側 QR 不應該跑 OCR")
+
+    monkeypatch.setattr(invoice_ocr, "detect_qr_texts", lambda img: [LEFT_QR, "**MM05:1:45"])
+    monkeypatch.setattr(invoice_ocr, "_run_ocr", boom)
+    monkeypatch.setattr(invoice_ocr, "engine_name", lambda: "wechat-cnn")
+
+    result = invoice_ocr.recognize_invoice(_tiny_jpeg())
+    assert result["method"] == "qr"
+    assert result["found"] is True
+    assert result["missing"] == []
+    assert result["number"] is None and result["totalAmount"] is None
+    assert result["qrTexts"] == [LEFT_QR, "**MM05:1:45"]
+    assert result["engines"] == {"qr": "wechat-cnn", "ocr": None}
+    assert calls == []
+
+
+def test_recognize_invoice_falls_back_to_ocr(monkeypatch):
+    """QR 沒解到東西 → 走文字辨識。"""
+    from app.services import invoice_ocr
+
+    monkeypatch.setattr(invoice_ocr, "detect_qr_texts", lambda img: [])
+    monkeypatch.setattr(invoice_ocr, "engine_name", lambda: "wechat-cnn")
+    monkeypatch.setattr(invoice_ocr, "_run_ocr", lambda img: ["FL-70604278", "2026-10-10 12:28:48"])
+
+    result = invoice_ocr.recognize_invoice(_tiny_jpeg())
+    assert result["method"] == "ocr"
+    assert result["number"] == "FL70604278"
+    assert result["qrTexts"] == []
+    assert result["engines"]["ocr"] == "PP-OCRv5"
+
+
+def test_detect_qr_texts_with_real_cnn_model(app):
+    """模型檔存在才跑：真的用微信 CNN 模型讀回一張左側 QR 圖（不存在就 skip）。"""
+    import cv2
+    import numpy as np
+
+    real_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "instance", "models"))
+    if not os.path.isfile(os.path.join(real_dir, "wechat_qrcode", "detect.caffemodel")):
+        pytest.skip("instance/models/wechat_qrcode 的模型檔不存在")
+
+    qr_img = None
+    try:
+        import segno
+
+        buf = io.BytesIO()
+        segno.make(LEFT_QR, error="m").save(buf, kind="png", scale=6, border=2)
+        qr_img = cv2.imdecode(np.frombuffer(buf.getvalue(), np.uint8), cv2.IMREAD_GRAYSCALE)
+    except ImportError:
+        # 不能為了測試 pip install；沒有 segno 就用 OpenCV 內建的編碼器
+        qr_img = cv2.QRCodeEncoder.create().encode(LEFT_QR)
+
+    # 模擬照片：放大 3 倍再貼到白底畫布中間
+    qr_img = cv2.resize(qr_img, (qr_img.shape[1] * 3, qr_img.shape[0] * 3), interpolation=cv2.INTER_NEAREST)
+    canvas = np.full((qr_img.shape[0] + 80, qr_img.shape[1] + 80), 255, dtype=np.uint8)
+    canvas[40:40 + qr_img.shape[0], 40:40 + qr_img.shape[1]] = qr_img
+
+    with app.test_request_context():
+        app.config["ML_MODEL_DIR"] = real_dir
+        from app.services.qr_detector import detect_qr_texts, engine_name, qr_status
+
+        texts = detect_qr_texts(canvas)
+
+    assert LEFT_QR in texts
+    assert engine_name() == "wechat-cnn"
+    assert qr_status() == {"available": True, "cnn": True}

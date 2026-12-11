@@ -104,6 +104,39 @@ class Invoice(db.Model):
         }
 
 
+class Carrier(db.Model):
+    """手機條碼載具綁定（一個使用者最多一組）。驗證碼加密保存，絕不輸出。"""
+
+    __tablename__ = "carriers"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), unique=True, nullable=False, index=True
+    )
+    card_no = db.Column(db.String(8), nullable=False)  # 手機條碼，/ 開頭 8 碼
+    verify_code_encrypted = db.Column(db.Text, nullable=False)  # Fernet 加密的驗證碼
+    device_uuid = db.Column(db.String(36), nullable=False)  # 綁定時產生，同一綁定固定
+    last_synced_at = db.Column(db.DateTime, nullable=True)
+    last_sync_summary = db.Column(db.Text, nullable=True)  # JSON 字串（摘要＋範圍）
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+    def to_dict(self) -> dict:
+        summary = None
+        if self.last_sync_summary:
+            try:
+                summary = json.loads(self.last_sync_summary)
+            except (TypeError, ValueError):
+                summary = None
+        return {
+            "cardNo": self.card_no,
+            "createdAt": iso_z(self.created_at),
+            "updatedAt": iso_z(self.updated_at),
+            "lastSyncedAt": iso_z(self.last_synced_at),
+            "lastSyncSummary": summary,
+        }
+
+
 class LotteryDraw(db.Model):
     __tablename__ = "lottery_draws"
 

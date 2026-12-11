@@ -175,3 +175,106 @@
 .recent-panel {
   padding-bottom: 7px;
 }
+
+/* 載具匯入提示卡（還沒有載具發票時，不搶眼） */
+.carrier-hint {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  border: 1px dashed #d9d5f5;
+  background: #faf9ff;
+  border-radius: 13px;
+  padding: 16px 20px;
+  margin-bottom: 22px;
+  color: #8d83f2;
+}
+
+.carrier-hint p {
+  margin: 0;
+  font-size: 12px;
+  color: #777990;
+  flex: 1;
+  min-width: 200px;
+}
+
+.carrier-hint .btn-secondary {
+  flex-shrink: 0;
+}
+
+/* 消費店家排行 */
+.merchants-panel {
+  margin-bottom: 22px;
+}
+
+.merchant-list {
+  display: grid;
+  gap: 14px;
+}
+
+.merchant-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.merchant-rank {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: #eeebff;
+  color: #7163e9;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.merchant-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.merchant-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.merchant-name {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.merchant-count {
+  color: #aaaabc;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.merchant-amount {
+  margin-left: auto;
+  color: #44455b;
+  flex-shrink: 0;
+}
+
+.merchant-track {
+  height: 5px;
+  border-radius: 3px;
+  background: #f1f0f7;
+  overflow: hidden;
+}
+
+.merchant-bar {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #8d83f2, #6558e8);
+}
